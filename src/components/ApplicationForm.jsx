@@ -7,9 +7,32 @@ import {
   submitPublicCardApplication,
   uploadCareerFile,
 } from '../api/careersApi';
-import { calculateAge } from '../utils/validators';
+import {
+  calculateAge,
+  detectSemanticKind,
+  sanitizeFieldInput,
+  validateDynamicFormValues,
+  validateSingleField,
+} from '../utils/validators';
 import { ArrowLeftIcon } from './Icons';
 import SuccessScreen from './SuccessScreen';
+
+function stripSectionNumber(title) {
+  return String(title || '').replace(/^\s*\d+[.)]\s*/, '').trim();
+}
+
+function getFormHeadingText(formTitle, cardTitle) {
+  const f = String(formTitle || '').trim();
+  const c = String(cardTitle || '').trim();
+  if (!f && !c) return 'Apply for this job';
+  if (!f) return c;
+  if (!c) return f;
+  const norm = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  if (norm(f) === norm(c) || norm(f).includes(norm(c)) || norm(c).includes(norm(f))) {
+    return c.length >= f.length ? c : f;
+  }
+  return `${f} — ${c}`;
+}
 
 const NON_INPUT_TYPES = new Set(['heading', 'divider', 'paragraph']);
 
@@ -48,15 +71,6 @@ function normalizeOptions(options, type) {
   );
 }
 
-function isEmptyValue(val) {
-  return (
-    val === undefined ||
-    val === null ||
-    val === '' ||
-    (Array.isArray(val) && val.length === 0)
-  );
-}
-
 function buildInitialValues(sections, existingValues = {}) {
   const next = { ...existingValues };
   for (const sec of sections || []) {
@@ -76,72 +90,6 @@ function buildInitialValues(sections, existingValues = {}) {
     }
   }
   return next;
-}
-
-function validateDynamicForm(sections, values) {
-  const errors = {};
-  for (const sec of sections || []) {
-    if (sec.isActive === false) continue;
-    for (const fld of sec.fields || []) {
-      if (NON_INPUT_TYPES.has(fld.type) || fld.hidden || fld.isActive === false) continue;
-
-      // Skip disabled dynamic_department when school has no departments
-      if (fld.type === 'dynamic_department' && fld.hasDepartments === false) continue;
-
-      const val = values[fld.name];
-      if (fld.required && isEmptyValue(val)) {
-        errors[fld.name] = `${fld.label || fld.name} is required.`;
-        continue;
-      }
-
-      if (!isEmptyValue(val)) {
-        const strVal = String(val).trim();
-        if (fld.type === 'email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(strVal)) {
-          errors[fld.name] = 'Please enter a valid email address.';
-        } else if (fld.type === 'phone') {
-          const clean = strVal.replace(/[\s\-()+]/g, '');
-          if (clean.length < 7 || clean.length > 15 || !/^\d+$/.test(clean)) {
-            errors[fld.name] = 'Please enter a valid phone number.';
-          }
-        } else if (fld.type === 'url') {
-          try {
-            const parsed = new URL(/^https?:\/\//i.test(strVal) ? strVal : `https://${strVal}`);
-            if (!parsed.hostname) errors[fld.name] = 'Please enter a valid URL.';
-          } catch {
-            errors[fld.name] = 'Please enter a valid URL.';
-          }
-        } else if (fld.type === 'number') {
-          const num = Number(val);
-          if (Number.isNaN(num)) {
-            errors[fld.name] = 'Please enter a valid number.';
-          } else {
-            if (fld.min !== undefined && fld.min !== null && fld.min !== '' && num < Number(fld.min)) {
-              errors[fld.name] = `Value cannot be less than ${fld.min}.`;
-            }
-            if (fld.max !== undefined && fld.max !== null && fld.max !== '' && num > Number(fld.max)) {
-              errors[fld.name] = `Value cannot be greater than ${fld.max}.`;
-            }
-          }
-        } else if ((fld.type === 'text' || fld.type === 'textarea') && fld.minLength && strVal.length < Number(fld.minLength)) {
-          errors[fld.name] = `Minimum length is ${fld.minLength} characters.`;
-        } else if ((fld.type === 'text' || fld.type === 'textarea') && fld.maxLength && strVal.length > Number(fld.maxLength)) {
-          errors[fld.name] = `Maximum length is ${fld.maxLength} characters.`;
-        }
-
-        if (!errors[fld.name] && fld.validationRule && String(fld.validationRule).trim()) {
-          try {
-            const regex = new RegExp(fld.validationRule);
-            if (!regex.test(strVal)) {
-              errors[fld.name] = fld.errorMessage || 'Invalid input format.';
-            }
-          } catch {
-            // Ignore malformed regex from admin template
-          }
-        }
-      }
-    }
-  }
-  return errors;
 }
 
 function DynamicFieldWrapper({ field, optional, error, spanClass, children }) {
@@ -256,15 +204,17 @@ export default function ApplicationForm({ slug, initialCard, onBack }) {
   }, [sortedSections]);
 
   const handleFieldChange = (field, rawValue) => {
-    let nextValue = rawValue;
-    if (field.name.toLowerCase() === 'panno' && typeof rawValue === 'string') {
-      nextValue = rawValue.toUpperCase();
-    }
+    const nextValue = sanitizeFieldInput(field, rawValue);
 
     setErrors((prev) => {
       if (!prev[field.name]) return prev;
+      const errMsg = validateSingleField(field, nextValue);
       const copy = { ...prev };
-      delete copy[field.name];
+      if (errMsg) {
+        copy[field.name] = errMsg;
+      } else {
+        delete copy[field.name];
+      }
       return copy;
     });
     setSubmitAlert(null);
@@ -302,6 +252,19 @@ export default function ApplicationForm({ slug, initialCard, onBack }) {
       }
 
       return updated;
+    });
+  };
+
+  const handleFieldBlur = (field, currentVal) => {
+    const errMsg = validateSingleField(field, currentVal);
+    setErrors((prev) => {
+      const copy = { ...prev };
+      if (errMsg) {
+        copy[field.name] = errMsg;
+      } else {
+        delete copy[field.name];
+      }
+      return copy;
     });
   };
 
@@ -380,14 +343,23 @@ export default function ApplicationForm({ slug, initialCard, onBack }) {
       return;
     }
 
-    const clientErrors = validateDynamicForm(sortedSections, values);
-    if (Object.keys(clientErrors).length > 0) {
+    const clientErrors = validateDynamicFormValues(sortedSections, values);
+    const errKeys = Object.keys(clientErrors);
+    if (errKeys.length > 0) {
       setErrors(clientErrors);
       setSubmitAlert({
         type: 'error',
-        message: 'Please review and complete the highlighted required fields.',
+        message: `Please fix the ${errKeys.length} highlighted field ${errKeys.length === 1 ? 'error' : 'errors'} below before submitting.`,
       });
-      formTopRef.current?.scrollIntoView({ behavior: 'smooth' });
+      const firstEl = document.getElementById(`fld_${errKeys[0]}`);
+      if (firstEl) {
+        firstEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        if (typeof firstEl.focus === 'function') {
+          firstEl.focus();
+        }
+      } else {
+        formTopRef.current?.scrollIntoView({ behavior: 'smooth' });
+      }
       return;
     }
 
@@ -491,11 +463,7 @@ export default function ApplicationForm({ slug, initialCard, onBack }) {
             <form onSubmit={handleSubmit} noValidate>
               <div className="career-head">
                 <div>
-                  <h2>
-                    {formDef?.title
-                      ? `${formDef.title} — ${activeCard?.title || ''}`
-                      : `Apply for ${activeCard?.title || 'this job'}`}
-                  </h2>
+                  <h2>{getFormHeadingText(formDef?.title, activeCard?.title)}</h2>
                   {(activeCard?.subtitle || activeCard?.lastDate) && (
                     <p className="form-subtitle-text">
                       {activeCard?.subtitle ? `${activeCard.subtitle}` : ''}
@@ -523,7 +491,9 @@ export default function ApplicationForm({ slug, initialCard, onBack }) {
 
                 return (
                   <div key={sec.id || `sec_${sIdx}`} className="form-section-block">
-                    <h4 className="form-section-heading">{sec.title}</h4>
+                    <h4 className="form-section-heading">
+                      {sIdx + 1}. {stripSectionNumber(sec.title) || `Section ${sIdx + 1}`}
+                    </h4>
                     {sec.description && (
                       <p className="text-small" style={{ marginBottom: 14 }}>
                         {sec.description}
@@ -561,6 +531,8 @@ export default function ApplicationForm({ slug, initialCard, onBack }) {
                         }
 
                         const val = values[fld.name] ?? '';
+                        const semanticKind = detectSemanticKind(fld);
+                        const hasFieldError = Boolean(errors[fld.name]);
                         const options = normalizeOptions(fld.options, fld.type);
                         const isDeptDisabled =
                           fld.type === 'dynamic_department' && fld.hasDepartments === false;
@@ -582,12 +554,13 @@ export default function ApplicationForm({ slug, initialCard, onBack }) {
                               <textarea
                                 id={`fld_${fld.name}`}
                                 name={fld.name}
-                                className="form-control"
+                                className={`form-control${hasFieldError ? ' is-invalid' : ''}`}
                                 rows={3}
                                 placeholder={fld.placeholder || fld.label}
                                 value={val}
                                 readOnly={Boolean(fld.readOnly)}
                                 onChange={(e) => handleFieldChange(fld, e.target.value)}
+                                onBlur={(e) => handleFieldBlur(fld, e.target.value)}
                               />
                             ) : fld.type === 'select' ||
                               fld.type === 'dynamic_school' ||
@@ -596,10 +569,11 @@ export default function ApplicationForm({ slug, initialCard, onBack }) {
                               <select
                                 id={`fld_${fld.name}`}
                                 name={fld.name}
-                                className="form-select"
+                                className={`form-select${hasFieldError ? ' is-invalid' : ''}`}
                                 value={isDeptDisabled ? '' : val}
                                 disabled={isDeptDisabled || isSchoolEmpty}
                                 onChange={(e) => handleFieldChange(fld, e.target.value)}
+                                onBlur={(e) => handleFieldBlur(fld, e.target.value)}
                               >
                                 <option value="">
                                   {isDeptDisabled
@@ -687,20 +661,50 @@ export default function ApplicationForm({ slug, initialCard, onBack }) {
                                 id={`fld_${fld.name}`}
                                 name={fld.name}
                                 type={
-                                  fld.type === 'phone'
+                                  semanticKind === 'phone'
                                     ? 'tel'
                                     : ['email', 'number', 'date', 'url'].includes(fld.type)
                                       ? fld.type
                                       : 'text'
                                 }
-                                className="form-control"
+                                inputMode={
+                                  semanticKind === 'phone'
+                                    ? 'tel'
+                                    : semanticKind === 'pincode' || semanticKind === 'year'
+                                      ? 'numeric'
+                                      : semanticKind === 'number' || semanticKind === 'cgpa'
+                                        ? 'decimal'
+                                        : semanticKind === 'email'
+                                          ? 'email'
+                                          : undefined
+                                }
+                                maxLength={
+                                  semanticKind === 'phone' || semanticKind === 'pan'
+                                    ? 10
+                                    : semanticKind === 'pincode'
+                                      ? 6
+                                      : semanticKind === 'year'
+                                        ? 4
+                                        : fld.maxLength || undefined
+                                }
+                                className={`form-control${hasFieldError ? ' is-invalid' : ''}`}
                                 placeholder={fld.placeholder || fld.label}
                                 value={val}
-                                min={fld.type === 'number' ? fld.min : undefined}
+                                min={
+                                  fld.type === 'number'
+                                    ? (fld.min !== undefined && fld.min !== '' ? fld.min : 0)
+                                    : undefined
+                                }
                                 max={fld.type === 'number' ? fld.max : undefined}
                                 step={fld.type === 'number' ? 'any' : undefined}
                                 readOnly={Boolean(fld.readOnly)}
+                                onKeyDown={(e) => {
+                                  if (fld.type === 'number' && ['e', 'E', '+'].includes(e.key)) {
+                                    e.preventDefault();
+                                  }
+                                }}
                                 onChange={(e) => handleFieldChange(fld, e.target.value)}
+                                onBlur={(e) => handleFieldBlur(fld, e.target.value)}
                               />
                             )}
                           </DynamicFieldWrapper>

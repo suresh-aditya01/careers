@@ -1035,13 +1035,30 @@ textarea.form-control {
 }
 
 .file-clear-btn {
-  background: transparent;
-  border: 0;
+  background: #fee2e2;
+  border: 1px solid #fecaca;
+  border-radius: 4px;
   color: #b91c1c;
-  font-size: 0.82rem;
+  font-size: 0.78rem;
   font-weight: 600;
   cursor: pointer;
-  padding: 0;
+  padding: 3px 10px;
+  flex-shrink: 0;
+}
+
+.file-clear-btn:hover {
+  background: #fecaca;
+}
+
+.form-control.is-invalid,
+.form-select.is-invalid {
+  border-color: #dc2626 !important;
+  background-color: #fffafb;
+}
+
+.form-control.is-invalid:focus,
+.form-select.is-invalid:focus {
+  box-shadow: 0 0 0 2px rgba(220, 38, 38, 0.14);
 }
 
 @keyframes portalShimmer {
