@@ -1,0 +1,74 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+:root {
+  --font-roboto: 'Roboto', sans-serif;
+  --font-jakarta: 'Plus Jakarta Sans', sans-serif;
+  --color-blue: #0b5299;
+  --color-navy: #0b233b;
+  --color-gold: #be9337;
+  --color-orange: #cf6c38;
+  --color-surface: #f8f8f8;
+  --color-surface-alt: #f5f5f5;
+  --color-white: #ffffff;
+  --color-black: #000000;
+  --color-text: #212529;
+  --color-d9: #d9d9d9;
+  --color-fa: #fafafa;
+  --color-border: rgba(112, 112, 112, 0.2);
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: var(--font-roboto);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  background-color: var(--color-surface);
+  color: var(--color-black);
+  line-height: 1.5;
+}
+
+a {
+  text-decoration: none;
+  color: inherit;
+  transition: color 0.3s ease, background-color 0.3s ease, border-color 0.3s ease;
+}
+
+#root {
+  width: 100%;
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.au-container-fluid {
+  width: 100%;
+  max-width: min(1440px, 88vw);
+  margin-inline: auto;
+  padding-inline: 16px;
+}
+
+.au-container {
+  width: 100%;
+  max-width: min(1160px, 76vw);
+  margin-inline: auto;
+  padding-inline: 16px;
+}
+
+@media (max-width: 991.98px) {
+  .au-container-fluid,
+  .au-container {
+    max-width: 100%;
+    padding-inline: 20px;
+  }
+}
