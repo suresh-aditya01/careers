@@ -47,6 +47,12 @@ function parseDetailBlocks(rawContent) {
   return blocks;
 }
 
+function isFooterNoteSection(sec) {
+  if (!sec) return false;
+  if (sec.key === 'footer_note') return true;
+  return /^footer\s*note$/i.test(String(sec.title || '').trim());
+}
+
 function renderParsedBlocks(blocks) {
   return blocks.map((blk, bIdx) => {
     if (blk.type === 'paragraph') {
@@ -93,6 +99,14 @@ export default function JobDescriptionContent({ career }) {
         {customSections.map((sec, sIdx) => {
           const headingText = String(sec.title || '').trim();
           const blocks = parseDetailBlocks(sec.content);
+
+          if (isFooterNoteSection(sec)) {
+            return (
+              <div key={sec.id || sIdx} className="detail-custom-block">
+                {renderParsedBlocks(blocks)}
+              </div>
+            );
+          }
 
           if (sec.layout === 'inline' && blocks.length === 1 && blocks[0].type === 'paragraph') {
             return (
