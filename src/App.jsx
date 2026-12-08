@@ -1,5 +1,11 @@
 import { useEffect, useState } from 'react';
-import { fetchPublicCards, formatDisplayDate } from './api/careersApi';
+import {
+  fetchPublicCards,
+  formatDisplayDate,
+  getCachedPublicCards,
+  prefetchPublicCardBySlug,
+  prefetchPublicCardForm,
+} from './api/careersApi';
 import ApplicationForm from './components/ApplicationForm';
 import CareerDetail from './components/CareerDetail';
 import SiteFooter from './components/SiteFooter';
@@ -30,8 +36,8 @@ function updateBrowserHash(nextHash) {
 
 export default function App() {
   const [route, setRoute] = useState(parseRouteFromHash);
-  const [cards, setCards] = useState([]);
-  const [loadingCards, setLoadingCards] = useState(true);
+  const [cards, setCards] = useState(() => getCachedPublicCards() || []);
+  const [loadingCards, setLoadingCards] = useState(() => !getCachedPublicCards());
   const [cardsError, setCardsError] = useState('');
 
   useEffect(() => {
@@ -41,6 +47,12 @@ export default function App() {
         if (!active) return;
         setCards(list);
         setCardsError('');
+        list
+          .filter((item) => item?.slug && !item.isExpired && !item.isApplicationClosed)
+          .slice(0, 6)
+          .forEach((item) => {
+            prefetchPublicCardForm(item.slug);
+          });
       })
       .catch((err) => {
         if (!active) return;
@@ -71,8 +83,14 @@ export default function App() {
     setLoadingCards(true);
     setCardsError('');
     try {
-      const list = await fetchPublicCards();
+      const list = await fetchPublicCards({ force: true });
       setCards(list);
+      list
+        .filter((item) => item?.slug && !item.isExpired && !item.isApplicationClosed)
+        .slice(0, 6)
+        .forEach((item) => {
+          prefetchPublicCardForm(item.slug);
+        });
     } catch (err) {
       setCardsError(err.message || 'Unable to load current openings. Please try again later.');
     } finally {
@@ -130,6 +148,7 @@ export default function App() {
 
         {route.mode === 'detail' && activeSlug ? (
           <CareerDetail
+            key={activeSlug}
             slug={activeSlug}
             initialCareer={activeCard}
             onBack={handleGoList}
@@ -137,6 +156,7 @@ export default function App() {
           />
         ) : route.mode === 'apply' && activeSlug ? (
           <ApplicationForm
+            key={activeSlug}
             slug={activeSlug}
             initialCard={activeCard}
             onBack={handleGoList}
@@ -147,9 +167,22 @@ export default function App() {
               <div className="opening_main">
                 <h3>Current Openings</h3>
 
-                {loadingCards ? (
-                  <div className="portal-status-box">Loading current openings...</div>
-                ) : cardsError ? (
+                {loadingCards && cards.length === 0 ? (
+                  <div className="openings_list" aria-hidden="true">
+                    {[0, 1].map((idx) => (
+                      <div key={idx} className="opening_item opening_item_skeleton">
+                        <div className="opening_item1" style={{ width: '100%' }}>
+                          <div className="portal-skeleton-line portal-skeleton-title" />
+                          <div className="portal-skeleton-line portal-skeleton-meta" />
+                        </div>
+                        <div className="opening_item2">
+                          <div className="portal-skeleton-btn" />
+                          <div className="portal-skeleton-btn" />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : cardsError && cards.length === 0 ? (
                   <div className="portal-alert-error portal-error-with-retry">
                     <span>{cardsError}</span>
                     <button type="button" className="apply_btn view-job" onClick={handleRetryCards}>
@@ -196,6 +229,14 @@ export default function App() {
                             <button
                               type="button"
                               className="apply_btn view-job"
+                              onMouseEnter={() => {
+                                prefetchPublicCardBySlug(job.slug);
+                                if (!isClosed) prefetchPublicCardForm(job.slug);
+                              }}
+                              onFocus={() => {
+                                prefetchPublicCardBySlug(job.slug);
+                                if (!isClosed) prefetchPublicCardForm(job.slug);
+                              }}
                               onClick={() => handleOpenDetail(job)}
                             >
                               View Details
@@ -210,6 +251,12 @@ export default function App() {
                                   ? `Applications closed on ${lastDateDisplay || 'closing date'}`
                                   : `Apply for ${job.title}`
                               }
+                              onMouseEnter={() => {
+                                if (!isClosed) prefetchPublicCardForm(job.slug);
+                              }}
+                              onFocus={() => {
+                                if (!isClosed) prefetchPublicCardForm(job.slug);
+                              }}
                               onClick={() => handleOpenApply(job)}
                             >
                               {isClosed ? 'Closed' : 'Apply Now'}

@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   fetchPublicCardForm,
   formatDisplayDate,
+  getCachedPublicCard,
+  getCachedPublicCardForm,
   submitPublicCardApplication,
   uploadCareerFile,
 } from '../api/careersApi';
@@ -158,12 +160,15 @@ function DynamicFieldWrapper({ field, optional, error, spanClass, children }) {
 }
 
 export default function ApplicationForm({ slug, initialCard, onBack }) {
-  const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
-  const [card, setCard] = useState(initialCard || null);
-  const [formDef, setFormDef] = useState(null);
+  const [card, setCard] = useState(
+    () => getCachedPublicCardForm(slug)?.card || initialCard || getCachedPublicCard(slug) || null
+  );
+  const [formDef, setFormDef] = useState(() => getCachedPublicCardForm(slug)?.form || null);
 
-  const [values, setValues] = useState({});
+  const [values, setValues] = useState(() =>
+    buildInitialValues(getCachedPublicCardForm(slug)?.form?.sections || [])
+  );
   const [errors, setErrors] = useState({});
   const [uploadingFiles, setUploadingFiles] = useState({});
   const [uploadedNames, setUploadedNames] = useState({});
@@ -172,36 +177,66 @@ export default function ApplicationForm({ slug, initialCard, onBack }) {
   const [submittedResult, setSubmittedResult] = useState(null);
 
   const formTopRef = useRef(null);
+  const requestSeqRef = useRef(0);
 
   const loadForm = useCallback(
-    async ({ school = '', position = '', initial = false } = {}) => {
-      if (initial) setLoading(true);
-      setLoadError(null);
+    async ({ school = '', position = '', force = false } = {}) => {
+      const seq = ++requestSeqRef.current;
+      const cached = getCachedPublicCardForm(slug, { school, position });
+      if (cached?.form && !force) {
+        setCard(cached.card);
+        setFormDef(cached.form);
+        setValues((prev) => buildInitialValues(cached.form?.sections || [], prev));
+        setLoadError(null);
+      }
+
       try {
-        const data = await fetchPublicCardForm(slug, { school, position });
+        const data = await fetchPublicCardForm(slug, { school, position, force });
+        if (requestSeqRef.current !== seq) return;
         setCard(data.card);
         setFormDef(data.form);
         setValues((prev) => buildInitialValues(data.form?.sections || [], prev));
+        setLoadError(null);
       } catch (err) {
-        setLoadError({
-          code: err.code || '',
-          message: err.message || 'Unable to load the application form.',
-        });
-      } finally {
-        if (initial) setLoading(false);
+        if (requestSeqRef.current !== seq) return;
+        if (!cached?.form) {
+          setLoadError({
+            code: err.code || '',
+            message: err.message || 'Unable to load the application form.',
+          });
+        }
       }
     },
     [slug]
   );
 
   useEffect(() => {
-    setSubmittedResult(null);
-    setSubmitAlert(null);
-    setErrors({});
-    setValues({});
-    setUploadedNames({});
-    loadForm({ initial: true });
-  }, [slug, loadForm]);
+    let active = true;
+    const seq = ++requestSeqRef.current;
+    const cached = getCachedPublicCardForm(slug);
+
+    fetchPublicCardForm(slug, { force: Boolean(cached?.form) })
+      .then((data) => {
+        if (!active || requestSeqRef.current !== seq || !data) return;
+        setCard(data.card);
+        setFormDef(data.form);
+        setValues((prev) => buildInitialValues(data.form?.sections || [], prev));
+        setLoadError(null);
+      })
+      .catch((err) => {
+        if (!active || requestSeqRef.current !== seq) return;
+        if (!cached?.form) {
+          setLoadError({
+            code: err.code || '',
+            message: err.message || 'Unable to load the application form.',
+          });
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [slug]);
 
   const sortedSections = useMemo(() => {
     const raw = formDef?.sections || [];
@@ -386,12 +421,14 @@ export default function ApplicationForm({ slug, initialCard, onBack }) {
     }
   };
 
+  const activeCard = card || initialCard || getCachedPublicCard(slug);
+
   if (submittedResult) {
     return (
       <SuccessScreen
         refid={submittedResult.Applicationid}
         formData={submittedResult.formData}
-        roleTitle={card?.title || 'Aditya University Position'}
+        roleTitle={activeCard?.title || 'Aditya University Position'}
         pdfUrl={submittedResult.pdfUrl}
         onBackToCareers={onBack}
       />
@@ -402,9 +439,7 @@ export default function ApplicationForm({ slug, initialCard, onBack }) {
     <section className="career-main form-section">
       <div className="au-container">
         <div className="form-block" ref={formTopRef}>
-          {loading ? (
-            <div className="portal-status-box">Loading application form...</div>
-          ) : loadError ? (
+          {loadError && !formDef ? (
             <div>
               <div
                 className={
@@ -424,16 +459,48 @@ export default function ApplicationForm({ slug, initialCard, onBack }) {
                 </button>
               </div>
             </div>
+          ) : !formDef ? (
+            <div>
+              {activeCard && (
+                <div className="career-head">
+                  <div>
+                    <h2>{`Apply for ${activeCard.title}`}</h2>
+                    {(activeCard.subtitle || activeCard.lastDate) && (
+                      <p className="form-subtitle-text">
+                        {activeCard.subtitle ? `${activeCard.subtitle}` : ''}
+                        {activeCard.subtitle && activeCard.lastDate ? ' • ' : ''}
+                        {activeCard.lastDate ? `Last Date: ${formatDisplayDate(activeCard.lastDate)}` : ''}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              )}
+              <div className="portal-skeleton-form" aria-hidden="true">
+                <div className="portal-skeleton-line portal-skeleton-heading" />
+                <div className="form-row">
+                  {[0, 1, 2, 3, 4, 5].map((idx) => (
+                    <div key={idx} className="form-group col-span-4">
+                      <div className="portal-skeleton-line portal-skeleton-label" />
+                      <div className="portal-skeleton-input" />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
           ) : (
             <form onSubmit={handleSubmit} noValidate>
               <div className="career-head">
                 <div>
-                  <h2>{formDef?.title ? `${formDef.title} — ${card?.title || ''}` : `Apply for ${card?.title || 'this job'}`}</h2>
-                  {(card?.subtitle || card?.lastDate) && (
+                  <h2>
+                    {formDef?.title
+                      ? `${formDef.title} — ${activeCard?.title || ''}`
+                      : `Apply for ${activeCard?.title || 'this job'}`}
+                  </h2>
+                  {(activeCard?.subtitle || activeCard?.lastDate) && (
                     <p className="form-subtitle-text">
-                      {card?.subtitle ? `${card.subtitle}` : ''}
-                      {card?.subtitle && card?.lastDate ? ' • ' : ''}
-                      {card?.lastDate ? `Last Date: ${formatDisplayDate(card.lastDate)}` : ''}
+                      {activeCard?.subtitle ? `${activeCard.subtitle}` : ''}
+                      {activeCard?.subtitle && activeCard?.lastDate ? ' • ' : ''}
+                      {activeCard?.lastDate ? `Last Date: ${formatDisplayDate(activeCard.lastDate)}` : ''}
                     </p>
                   )}
                 </div>
