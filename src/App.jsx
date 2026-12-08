@@ -1,72 +1,125 @@
 import { useEffect, useState } from 'react';
+import { fetchPublicCards, formatDisplayDate } from './api/careersApi';
 import ApplicationForm from './components/ApplicationForm';
 import CareerDetail from './components/CareerDetail';
 import SiteFooter from './components/SiteFooter';
 import SiteHeader from './components/SiteHeader';
-import { CAREER_CARDS, ROLE_CONFIGS } from './data/careersData';
-import './styles/careers.css';
 
 function parseRouteFromHash() {
-  const raw = decodeURIComponent(window.location.hash.replace(/^#/, ''));
+  const raw = decodeURIComponent(window.location.hash.replace(/^#/, '').trim());
   if (!raw) return { mode: 'list', target: '' };
 
   if (raw.startsWith('detail/')) {
-    const slug = raw.slice('detail/'.length);
-    const match = CAREER_CARDS.find((c) => c.slug === slug || c.id === slug);
-    if (match) return { mode: 'detail', target: match.id };
+    return { mode: 'detail', target: raw.slice('detail/'.length).trim() };
   }
 
   if (raw.startsWith('apply/')) {
-    const id = raw.slice('apply/'.length);
-    if (Object.prototype.hasOwnProperty.call(ROLE_CONFIGS, id)) {
-      return { mode: 'apply', target: id };
-    }
-  }
-
-  if (Object.prototype.hasOwnProperty.call(ROLE_CONFIGS, raw)) {
-    return { mode: 'apply', target: raw };
+    return { mode: 'apply', target: raw.slice('apply/'.length).trim() };
   }
 
   return { mode: 'list', target: '' };
 }
 
-function updateUrlHash(nextHash) {
-  const nextUrl = nextHash
-    ? `#${nextHash}`
-    : `${window.location.pathname}${window.location.search}`;
-  window.history.pushState(null, '', nextUrl);
-  window.scrollTo({ top: 0, behavior: 'smooth' });
-  return parseRouteFromHash();
+function updateBrowserHash(nextHash) {
+  if (nextHash) {
+    window.history.pushState(null, '', nextHash);
+  } else if (window.location.hash) {
+    window.history.pushState(null, '', window.location.pathname + window.location.search);
+  }
 }
 
 export default function App() {
   const [route, setRoute] = useState(parseRouteFromHash);
+  const [cards, setCards] = useState([]);
+  const [loadingCards, setLoadingCards] = useState(true);
+  const [cardsError, setCardsError] = useState('');
 
   useEffect(() => {
-    const syncRoute = () => setRoute(parseRouteFromHash());
-    window.addEventListener('hashchange', syncRoute);
-    window.addEventListener('popstate', syncRoute);
+    let active = true;
+    fetchPublicCards()
+      .then((list) => {
+        if (!active) return;
+        setCards(list);
+        setCardsError('');
+      })
+      .catch((err) => {
+        if (!active) return;
+        setCardsError(err.message || 'Unable to load current openings. Please try again later.');
+      })
+      .finally(() => {
+        if (active) setLoadingCards(false);
+      });
     return () => {
-      window.removeEventListener('hashchange', syncRoute);
-      window.removeEventListener('popstate', syncRoute);
+      active = false;
     };
   }, []);
 
-  const navigate = (nextHash) => {
-    setRoute(updateUrlHash(nextHash));
+  useEffect(() => {
+    const onHashChange = () => {
+      setRoute(parseRouteFromHash());
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    };
+    window.addEventListener('hashchange', onHashChange);
+    window.addEventListener('popstate', onHashChange);
+    return () => {
+      window.removeEventListener('hashchange', onHashChange);
+      window.removeEventListener('popstate', onHashChange);
+    };
+  }, []);
+
+  const handleRetryCards = async () => {
+    setLoadingCards(true);
+    setCardsError('');
+    try {
+      const list = await fetchPublicCards();
+      setCards(list);
+    } catch (err) {
+      setCardsError(err.message || 'Unable to load current openings. Please try again later.');
+    } finally {
+      setLoadingCards(false);
+    }
   };
 
-  const openDetail = (career) => navigate(`detail/${encodeURIComponent(career.slug)}`);
-  const openApply = (id) => navigate(`apply/${encodeURIComponent(id)}`);
-  const goHome = () => navigate('');
+  const findCardByTarget = (target) => {
+    if (!target) return null;
+    const normalized = String(target).toLowerCase();
+    return (
+      cards.find((c) => String(c.slug || '').toLowerCase() === normalized) ||
+      cards.find((c) => String(c.rectype || '') === String(target)) ||
+      null
+    );
+  };
 
-  const selectedCareer = CAREER_CARDS.find((c) => c.id === route.target);
+  const navigate = (hash) => {
+    updateBrowserHash(hash);
+    setRoute(parseRouteFromHash());
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleGoList = () => {
+    updateBrowserHash('');
+    setRoute({ mode: 'list', target: '' });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleOpenDetail = (card) => {
+    navigate(`#detail/${encodeURIComponent(card.slug)}`);
+  };
+
+  const handleOpenApply = (card) => {
+    if (card?.isExpired || card?.isApplicationClosed) return;
+    navigate(`#apply/${encodeURIComponent(card.slug)}`);
+  };
+
+  const activeCard = route.target ? findCardByTarget(route.target) : null;
+  const activeSlug = activeCard?.slug || route.target;
 
   return (
     <>
       <SiteHeader />
 
       <main className="site_main">
+        {/* Page Title Banner */}
         <section className="innercommon_title">
           <div className="au-container">
             <div className="inner_title">
@@ -75,50 +128,98 @@ export default function App() {
           </div>
         </section>
 
-        {route.mode === 'detail' && selectedCareer ? (
-          <CareerDetail career={selectedCareer} onBack={goHome} onApply={openApply} />
-        ) : route.mode === 'apply' && route.target ? (
-          <ApplicationForm key={route.target} rectype={route.target} onBack={goHome} />
+        {route.mode === 'detail' && activeSlug ? (
+          <CareerDetail
+            slug={activeSlug}
+            initialCareer={activeCard}
+            onBack={handleGoList}
+            onApply={handleOpenApply}
+          />
+        ) : route.mode === 'apply' && activeSlug ? (
+          <ApplicationForm
+            slug={activeSlug}
+            initialCard={activeCard}
+            onBack={handleGoList}
+          />
         ) : (
           <section className="current_opening">
             <div className="au-container">
               <div className="opening_main">
                 <h3>Current Openings</h3>
 
-                {CAREER_CARDS.map((job) => (
-                  <article key={job.id} className="opening_item">
-                    <div className="opening_item1">
-                      <h5>{job.title}</h5>
-                      <div className="job_date">
-                        <p>
-                          <strong>Date : </strong>
-                          {job.postedDate}
-                        </p>
-                        <p className="job_openings">
-                          <strong>Openings : </strong>
-                          {job.openings}
-                        </p>
-                      </div>
-                    </div>
+                {loadingCards ? (
+                  <div className="portal-status-box">Loading current openings...</div>
+                ) : cardsError ? (
+                  <div className="portal-alert-error portal-error-with-retry">
+                    <span>{cardsError}</span>
+                    <button type="button" className="apply_btn view-job" onClick={handleRetryCards}>
+                      Retry
+                    </button>
+                  </div>
+                ) : cards.length === 0 ? (
+                  <div className="portal-status-box">
+                    No current openings at this time. Please check back soon.
+                  </div>
+                ) : (
+                  <div className="openings_list">
+                    {cards.map((job) => {
+                      const postedDisplay = formatDisplayDate(job.postedDate || job.createdAt);
+                      const lastDateDisplay = formatDisplayDate(job.lastDate);
+                      const isClosed = Boolean(job.isExpired || job.isApplicationClosed);
 
-                    <div className="opening_item2">
-                      <button
-                        type="button"
-                        className="apply_btn view-job"
-                        onClick={() => openDetail(job)}
-                      >
-                        View Details
-                      </button>
-                      <button
-                        type="button"
-                        className="apply_btn"
-                        onClick={() => openApply(job.id)}
-                      >
-                        Apply Now
-                      </button>
-                    </div>
-                  </article>
-                ))}
+                      return (
+                        <div key={job._id || job.slug} className="opening_item">
+                          <div className="opening_item1">
+                            <h5>{job.title}</h5>
+                            <div className="job_date">
+                              {postedDisplay && (
+                                <p>
+                                  <strong>Date : </strong>
+                                  {postedDisplay}
+                                </p>
+                              )}
+                              {lastDateDisplay && (
+                                <p>
+                                  <strong>Last Date : </strong>
+                                  {lastDateDisplay}
+                                </p>
+                              )}
+                              {isClosed && (
+                                <p className="job_closed_text">
+                                  <strong>Status : </strong>Closed
+                                </p>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="opening_item2">
+                            <button
+                              type="button"
+                              className="apply_btn view-job"
+                              onClick={() => handleOpenDetail(job)}
+                            >
+                              View Details
+                            </button>
+
+                            <button
+                              type="button"
+                              className="apply_btn"
+                              disabled={isClosed}
+                              title={
+                                isClosed
+                                  ? `Applications closed on ${lastDateDisplay || 'closing date'}`
+                                  : `Apply for ${job.title}`
+                              }
+                              onClick={() => handleOpenApply(job)}
+                            >
+                              {isClosed ? 'Closed' : 'Apply Now'}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             </div>
           </section>
