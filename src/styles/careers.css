@@ -843,13 +843,13 @@ textarea.form-control {
 
 /* ── Footer ─────────────────────────────────────────────────────────────── */
 .main_footer {
-  background-color: var(--color-black);
+  background-color: var(--color-navy);
+  border-top: 2px solid var(--color-gold);
   color: var(--color-white);
 }
 
 .footer_bottom {
-  background-color: var(--color-black);
-  padding: 24px 0;
+  padding: 11px 0;
 }
 
 .footer_bottom_inner {
@@ -857,38 +857,44 @@ textarea.form-control {
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 18px;
+  gap: 8px 20px;
 }
 
 .copy_right {
   margin: 0;
-  font-size: 0.84rem;
-  font-weight: 300;
-  color: var(--color-white);
+  font-family: var(--font-jakarta);
+  font-size: 0.8rem;
+  font-weight: 400;
+  color: #e2e8f0;
 }
 
 .footer_dev_credit {
   text-align: right;
-  line-height: 1.45;
+  line-height: 1.4;
 }
 
 .footer_dev_by {
   margin: 0;
   font-family: var(--font-jakarta);
-  font-size: 0.84rem;
+  font-size: 0.8rem;
   font-weight: 400;
-  color: #94a3b8;
+  color: #cbd5e1;
 }
 
 .footer_dev_by span {
   font-weight: 600;
-  color: #5da9f6;
+  color: #7cc0ff;
 }
 
 @media (max-width: 767.98px) {
+  .footer_bottom {
+    padding: 10px 0;
+  }
+
   .footer_bottom_inner {
     flex-direction: column;
     align-items: flex-start;
+    gap: 4px;
   }
 
   .footer_dev_credit {
@@ -1036,4 +1042,70 @@ textarea.form-control {
   font-weight: 600;
   cursor: pointer;
   padding: 0;
+}
+
+@keyframes portalShimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.portal-skeleton-line,
+.portal-skeleton-btn,
+.portal-skeleton-input {
+  background: linear-gradient(90deg, #e2e8f0 25%, #f1f5f9 50%, #e2e8f0 75%);
+  background-size: 200% 100%;
+  animation: portalShimmer 1.3s ease-in-out infinite;
+  border-radius: 3px;
+}
+
+.portal-skeleton-title {
+  height: 20px;
+  width: min(260px, 70%);
+  margin-bottom: 10px;
+}
+
+.portal-skeleton-meta {
+  height: 14px;
+  width: min(340px, 85%);
+}
+
+.portal-skeleton-heading {
+  height: 22px;
+  width: min(280px, 65%);
+  margin-bottom: 18px;
+}
+
+.portal-skeleton-para {
+  height: 14px;
+  width: 100%;
+  margin-bottom: 10px;
+}
+
+.portal-skeleton-para.short {
+  width: 72%;
+}
+
+.portal-skeleton-label {
+  height: 12px;
+  width: 48%;
+  margin-bottom: 8px;
+}
+
+.portal-skeleton-input {
+  height: 40px;
+  width: 100%;
+}
+
+.portal-skeleton-btn {
+  height: 36px;
+  width: 112px;
+}
+
+.portal-skeleton-detail,
+.portal-skeleton-form {
+  padding: 6px 0;
 }
