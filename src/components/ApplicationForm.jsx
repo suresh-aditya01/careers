@@ -10,12 +10,31 @@ import {
 import {
   calculateAge,
   detectSemanticKind,
+  isFieldVisible,
+  isOtherOptionSelected,
+  isSectionVisible,
+  resolveFormValuesWithOther,
   sanitizeFieldInput,
   validateDynamicFormValues,
   validateSingleField,
 } from '../utils/validators';
+import GoogleRecaptcha from './GoogleRecaptcha';
 import { ArrowLeftIcon } from './Icons';
 import SuccessScreen from './SuccessScreen';
+
+const RECAPTCHA_SITE_KEY =
+  import.meta.env.VITE_RECAPTCHA_SITE_KEY || '6LcwN0MuAAAAAAxEX1v5Kkg2iLovnRcMwGNRzloO';
+const MAX_RESUME_SIZE_KB = 200;
+const ALLOWED_RESUME_EXTENSIONS = new Set(['.pdf']);
+
+function getDobBoundsIso() {
+  const now = new Date();
+  const maxDt = new Date(now.getFullYear() - 18, now.getMonth(), now.getDate());
+  const minDt = new Date(now.getFullYear() - 80, now.getMonth(), now.getDate());
+  const toIso = (d) =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  return { min: toIso(minDt), max: toIso(maxDt) };
+}
 
 function stripSectionNumber(title) {
   return String(title || '').replace(/^\s*\d+[.)]\s*/, '').trim();
@@ -71,11 +90,37 @@ function normalizeOptions(options, type) {
   );
 }
 
+function isPositionField(fld) {
+  const key = String(fld?.name || '').trim().toLowerCase();
+  const label = String(fld?.label || '').trim();
+  return (
+    fld?.type === 'dynamic_position' ||
+    key === 'selectpost' ||
+    /post\s*applying|job\s*position|position\s*applied/i.test(label)
+  );
+}
+
 function buildInitialValues(sections, existingValues = {}) {
   const next = { ...existingValues };
   for (const sec of sections || []) {
     for (const fld of sec.fields || []) {
       if (NON_INPUT_TYPES.has(fld.type) || fld.hidden || fld.isActive === false) continue;
+
+      if (
+        (fld.type === 'dynamic_position' || (fld.type === 'select' && fld.name === 'selectpost')) &&
+        Array.isArray(fld.options) &&
+        fld.options.length === 1
+      ) {
+        const onlyOpt =
+          typeof fld.options[0] === 'string'
+            ? fld.options[0]
+            : (fld.options[0]?.value ?? fld.options[0]?.label ?? '');
+        if (onlyOpt) {
+          next[fld.name] = onlyOpt;
+          continue;
+        }
+      }
+
       if (next[fld.name] !== undefined) continue;
       if (fld.type === 'checkbox') {
         const hasOpts = Array.isArray(fld.options) && fld.options.length > 0;
@@ -117,14 +162,20 @@ export default function ApplicationForm({ slug, initialCard, onBack }) {
   const [values, setValues] = useState(() =>
     buildInitialValues(getCachedPublicCardForm(slug)?.form?.sections || [])
   );
+  const [otherValues, setOtherValues] = useState({});
   const [errors, setErrors] = useState({});
   const [uploadingFiles, setUploadingFiles] = useState({});
   const [uploadedNames, setUploadedNames] = useState({});
   const [submitting, setSubmitting] = useState(false);
   const [submitAlert, setSubmitAlert] = useState(null);
   const [submittedResult, setSubmittedResult] = useState(null);
+  const [captchaToken, setCaptchaToken] = useState(null);
+  const [captchaError, setCaptchaError] = useState('');
 
   const formTopRef = useRef(null);
+  const captchaRef = useRef(null);
+  const captchaSectionRef = useRef(null);
+  const dobBounds = useMemo(() => getDobBoundsIso(), []);
   const requestSeqRef = useRef(0);
 
   const loadForm = useCallback(
@@ -204,6 +255,7 @@ export default function ApplicationForm({ slug, initialCard, onBack }) {
   }, [sortedSections]);
 
   const handleFieldChange = (field, rawValue) => {
+    if (field?.readOnly) return;
     const nextValue = sanitizeFieldInput(field, rawValue);
 
     setErrors((prev) => {
@@ -237,6 +289,15 @@ export default function ApplicationForm({ slug, initialCard, onBack }) {
       return;
     }
 
+    if (!isOtherOptionSelected(field, nextValue)) {
+      setOtherValues((prev) => {
+        if (prev[field.name] === undefined) return prev;
+        const copy = { ...prev };
+        delete copy[field.name];
+        return copy;
+      });
+    }
+
     setValues((prev) => {
       const updated = { ...prev, [field.name]: nextValue };
 
@@ -261,6 +322,13 @@ export default function ApplicationForm({ slug, initialCard, onBack }) {
       const copy = { ...prev };
       if (errMsg) {
         copy[field.name] = errMsg;
+      } else if (
+        !field.readOnly &&
+        isOtherOptionSelected(field, currentVal) &&
+        prev[field.name] &&
+        !String(otherValues[field.name] || '').trim()
+      ) {
+        copy[field.name] = `Please specify ${field.label || field.name}.`;
       } else {
         delete copy[field.name];
       }
@@ -268,34 +336,78 @@ export default function ApplicationForm({ slug, initialCard, onBack }) {
     });
   };
 
-  const handleCheckboxGroupChange = (fieldName, optionValue, checked) => {
+  const handleOtherTextChange = (field, rawText) => {
+    const nextText = typeof rawText === 'string' ? rawText : '';
+    setOtherValues((prev) => ({ ...prev, [field.name]: nextText }));
+    setSubmitAlert(null);
+    setErrors((prev) => {
+      if (!prev[field.name]) return prev;
+      if (!nextText.trim()) return prev;
+      const copy = { ...prev };
+      delete copy[field.name];
+      return copy;
+    });
+  };
+
+  const handleOtherTextBlur = (field) => {
+    if (!String(otherValues[field.name] || '').trim()) {
+      setErrors((prev) => ({
+        ...prev,
+        [field.name]: `Please specify ${field.label || field.name}.`,
+      }));
+    }
+  };
+
+  const handleCheckboxGroupChange = (field, optionValue, checked) => {
+    const fieldName = field.name;
+    const current = Array.isArray(values[fieldName]) ? values[fieldName] : [];
+    const next = checked
+      ? [...new Set([...current, optionValue])]
+      : current.filter((v) => v !== optionValue);
+    setValues((prev) => ({ ...prev, [fieldName]: next }));
+    if (!isOtherOptionSelected(field, next)) {
+      setOtherValues((ov) => {
+        if (ov[fieldName] === undefined) return ov;
+        const copy = { ...ov };
+        delete copy[fieldName];
+        return copy;
+      });
+    }
     setErrors((prev) => {
       if (!prev[fieldName]) return prev;
       const copy = { ...prev };
       delete copy[fieldName];
       return copy;
     });
-    setValues((prev) => {
-      const current = Array.isArray(prev[fieldName]) ? prev[fieldName] : [];
-      const next = checked
-        ? [...new Set([...current, optionValue])]
-        : current.filter((v) => v !== optionValue);
-      return { ...prev, [fieldName]: next };
-    });
   };
 
-  const handleFileChange = async (field, file) => {
+  const handleFileChange = async (field, file, inputEl = null) => {
     if (!file) return;
 
-    if (field.accept && field.accept.includes('pdf') && file.type && !file.type.includes('pdf') && !file.name.toLowerCase().endsWith('.pdf')) {
-      setErrors((prev) => ({ ...prev, [field.name]: 'Only PDF files are allowed.' }));
+    const ext = file.name ? `.${file.name.split('.').pop().toLowerCase()}` : '';
+    const isMimePdf =
+      !file.type ||
+      file.type.toLowerCase() === 'application/pdf' ||
+      file.type.toLowerCase() === 'application/x-pdf';
+    if (!ALLOWED_RESUME_EXTENSIONS.has(ext) || !isMimePdf) {
+      if (inputEl) inputEl.value = '';
+      setErrors((prev) => ({
+        ...prev,
+        [field.name]: 'Only PDF files are allowed (max 200 KB).',
+      }));
       return;
     }
 
-    if (field.maxSizeKb && file.size > Number(field.maxSizeKb) * 1024) {
+    const effectiveMaxKb =
+      field.maxSizeKb && Number(field.maxSizeKb) > 0
+        ? Math.min(Number(field.maxSizeKb), MAX_RESUME_SIZE_KB)
+        : MAX_RESUME_SIZE_KB;
+
+    if (file.size > effectiveMaxKb * 1024) {
+      if (inputEl) inputEl.value = '';
       setErrors((prev) => ({
         ...prev,
-        [field.name]: `File size must be under ${field.maxSizeKb} KB.`,
+        [field.name]: `File size must not exceed ${effectiveMaxKb} KB (PDF only).`,
       }));
       return;
     }
@@ -343,7 +455,7 @@ export default function ApplicationForm({ slug, initialCard, onBack }) {
       return;
     }
 
-    const clientErrors = validateDynamicFormValues(sortedSections, values);
+    const clientErrors = validateDynamicFormValues(sortedSections, values, otherValues);
     const errKeys = Object.keys(clientErrors);
     if (errKeys.length > 0) {
       setErrors(clientErrors);
@@ -363,15 +475,28 @@ export default function ApplicationForm({ slug, initialCard, onBack }) {
       return;
     }
 
+    if (!captchaToken) {
+      const msg = 'Please verify that you are not a robot (complete reCAPTCHA) before submitting.';
+      setCaptchaError(msg);
+      setSubmitAlert({
+        type: 'error',
+        message: msg,
+      });
+      captchaSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return;
+    }
+
     setSubmitting(true);
     setSubmitAlert(null);
+    setCaptchaError('');
 
     try {
+      const resolvedValues = resolveFormValuesWithOther(sortedSections, values, otherValues);
       const payload = {
-        ...values,
-        rectype: card?.rectype ?? values.rectype,
+        ...resolvedValues,
+        rectype: card?.rectype ?? resolvedValues.rectype,
       };
-      const res = await submitPublicCardApplication(slug, payload);
+      const res = await submitPublicCardApplication(slug, payload, captchaToken);
       setSubmittedResult({
         Applicationid: res.Applicationid,
         pdfUrl: res.pdfUrl || '',
@@ -379,6 +504,7 @@ export default function ApplicationForm({ slug, initialCard, onBack }) {
       });
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (err) {
+      captchaRef.current?.reset();
       if (err.errors && typeof err.errors === 'object') {
         setErrors(err.errors);
       }
@@ -484,10 +610,16 @@ export default function ApplicationForm({ slug, initialCard, onBack }) {
                 </div>
               )}
 
-              {sortedSections.map((sec, sIdx) => {
-                const sectionFields = [...(sec.fields || [])]
-                  .filter((f) => f.isActive !== false && !f.hidden)
-                  .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+              {sortedSections
+                .filter(
+                  (sec) =>
+                    isSectionVisible(sec, values) &&
+                    (sec.fields || []).some((f) => isFieldVisible(f, values))
+                )
+                .map((sec, sIdx) => {
+                  const sectionFields = [...(sec.fields || [])]
+                    .filter((f) => isFieldVisible(f, values))
+                    .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
 
                 return (
                   <div key={sec.id || `sec_${sIdx}`} className="form-section-block">
@@ -538,14 +670,33 @@ export default function ApplicationForm({ slug, initialCard, onBack }) {
                           fld.type === 'dynamic_department' && fld.hasDepartments === false;
                         const isSchoolEmpty =
                           fld.type === 'dynamic_school' && options.length === 0;
+                        const isSinglePositionSelect =
+                          isPositionField(fld) &&
+                          (fld.type === 'select' || fld.type === 'dynamic_position') &&
+                          options.length === 1;
+                        const isSinglePositionText =
+                          fld.type === 'text' &&
+                          isPositionField(fld) &&
+                          String(fld.defaultValue || val || '').trim() !== '';
+                        const isSelectFrozen = isSinglePositionSelect || Boolean(fld.readOnly);
+                        const showOtherSpecify =
+                          !isSelectFrozen &&
+                          !isDeptDisabled &&
+                          !isSchoolEmpty &&
+                          isOtherOptionSelected(fld, val);
                         const optional =
                           !fld.required ||
                           (fld.type === 'dynamic_department' && fld.departmentRequired === false);
 
+                        const displayField =
+                          fld.type === 'file' && /pdf\/doc|pdf or docx|doc\/docx/i.test(fld.helpText || '')
+                            ? { ...fld, helpText: 'Note: Only PDF allowed (max 200 KB).' }
+                            : fld;
+
                         return (
                           <DynamicFieldWrapper
                             key={fld.id || fld.name || `f_${fIdx}`}
-                            field={fld}
+                            field={displayField}
                             optional={isDeptDisabled ? false : optional}
                             error={errors[fld.name]}
                             spanClass={spanClass}
@@ -554,7 +705,7 @@ export default function ApplicationForm({ slug, initialCard, onBack }) {
                               <textarea
                                 id={`fld_${fld.name}`}
                                 name={fld.name}
-                                className={`form-control${hasFieldError ? ' is-invalid' : ''}`}
+                                className={`form-control${hasFieldError ? ' is-invalid' : ''}${fld.readOnly ? ' is-frozen' : ''}`}
                                 rows={3}
                                 placeholder={fld.placeholder || fld.label}
                                 value={val}
@@ -566,65 +717,110 @@ export default function ApplicationForm({ slug, initialCard, onBack }) {
                               fld.type === 'dynamic_school' ||
                               fld.type === 'dynamic_department' ||
                               fld.type === 'dynamic_position' ? (
-                              <select
-                                id={`fld_${fld.name}`}
-                                name={fld.name}
-                                className={`form-select${hasFieldError ? ' is-invalid' : ''}`}
-                                value={isDeptDisabled ? '' : val}
-                                disabled={isDeptDisabled || isSchoolEmpty}
-                                onChange={(e) => handleFieldChange(fld, e.target.value)}
-                                onBlur={(e) => handleFieldBlur(fld, e.target.value)}
-                              >
-                                <option value="">
-                                  {isDeptDisabled
-                                    ? 'Not applicable for selected division'
-                                    : isSchoolEmpty
-                                      ? 'Not configured'
-                                      : fld.placeholder || 'Select'}
-                                </option>
-                                {options.map((opt) => (
-                                  <option key={opt.value} value={opt.value}>
-                                    {opt.label}
+                              <>
+                                <select
+                                  id={`fld_${fld.name}`}
+                                  name={fld.name}
+                                  className={`form-select${hasFieldError && !showOtherSpecify ? ' is-invalid' : ''}${isSelectFrozen ? ' is-frozen' : ''}`}
+                                  value={isDeptDisabled ? '' : isSinglePositionSelect ? options[0].value : val}
+                                  disabled={isDeptDisabled || isSchoolEmpty || isSelectFrozen}
+                                  onChange={(e) => handleFieldChange(fld, e.target.value)}
+                                  onBlur={(e) => handleFieldBlur(fld, e.target.value)}
+                                >
+                                  <option value="">
+                                    {isDeptDisabled
+                                      ? 'Not applicable for selected division'
+                                      : isSchoolEmpty
+                                        ? 'Not configured'
+                                        : fld.placeholder || 'Select'}
                                   </option>
-                                ))}
-                              </select>
-                            ) : fld.type === 'radio' || fld.type === 'yesno' ? (
-                              <div className="radio-row" id={`fld_${fld.name}`}>
-                                {options.map((opt) => (
-                                  <label key={opt.value} className="radio-item">
-                                    <input
-                                      type="radio"
-                                      name={fld.name}
-                                      value={opt.value}
-                                      checked={String(val) === String(opt.value)}
-                                      onChange={(e) => handleFieldChange(fld, e.target.value)}
-                                    />
-                                    <span>{opt.label}</span>
-                                  </label>
-                                ))}
-                              </div>
-                            ) : fld.type === 'checkbox' ? (
-                              options.length > 0 ? (
-                                <div className="checkbox-row" id={`fld_${fld.name}`}>
                                   {options.map((opt) => (
-                                    <label key={opt.value} className="checkbox-item">
+                                    <option key={opt.value} value={opt.value}>
+                                      {opt.label}
+                                    </option>
+                                  ))}
+                                </select>
+                                {showOtherSpecify && (
+                                  <input
+                                    id={`fld_${fld.name}__other`}
+                                    type="text"
+                                    className={`form-control${hasFieldError ? ' is-invalid' : ''}`}
+                                    style={{ marginTop: 8 }}
+                                    placeholder={`Please specify ${fld.label || 'details'}`}
+                                    value={otherValues[fld.name] || ''}
+                                    onChange={(e) => handleOtherTextChange(fld, e.target.value)}
+                                    onBlur={() => handleOtherTextBlur(fld)}
+                                  />
+                                )}
+                              </>
+                            ) : fld.type === 'radio' || fld.type === 'yesno' ? (
+                              <>
+                                <div className="radio-row" id={`fld_${fld.name}`}>
+                                  {options.map((opt) => (
+                                    <label key={opt.value} className="radio-item">
                                       <input
-                                        type="checkbox"
-                                        checked={Array.isArray(val) && val.includes(opt.value)}
-                                        onChange={(e) =>
-                                          handleCheckboxGroupChange(fld.name, opt.value, e.target.checked)
-                                        }
+                                        type="radio"
+                                        name={fld.name}
+                                        value={opt.value}
+                                        checked={String(val) === String(opt.value)}
+                                        disabled={Boolean(fld.readOnly)}
+                                        onChange={(e) => handleFieldChange(fld, e.target.value)}
                                       />
                                       <span>{opt.label}</span>
                                     </label>
                                   ))}
                                 </div>
+                                {showOtherSpecify && (
+                                  <input
+                                    id={`fld_${fld.name}__other`}
+                                    type="text"
+                                    className={`form-control${hasFieldError ? ' is-invalid' : ''}`}
+                                    style={{ marginTop: 8 }}
+                                    placeholder={`Please specify ${fld.label || 'details'}`}
+                                    value={otherValues[fld.name] || ''}
+                                    onChange={(e) => handleOtherTextChange(fld, e.target.value)}
+                                    onBlur={() => handleOtherTextBlur(fld)}
+                                  />
+                                )}
+                              </>
+                            ) : fld.type === 'checkbox' ? (
+                              options.length > 0 ? (
+                                <>
+                                  <div className="checkbox-row" id={`fld_${fld.name}`}>
+                                    {options.map((opt) => (
+                                      <label key={opt.value} className="checkbox-item">
+                                        <input
+                                          type="checkbox"
+                                          checked={Array.isArray(val) && val.includes(opt.value)}
+                                          disabled={Boolean(fld.readOnly)}
+                                          onChange={(e) =>
+                                            handleCheckboxGroupChange(fld, opt.value, e.target.checked)
+                                          }
+                                        />
+                                        <span>{opt.label}</span>
+                                      </label>
+                                    ))}
+                                  </div>
+                                  {showOtherSpecify && (
+                                    <input
+                                      id={`fld_${fld.name}__other`}
+                                      type="text"
+                                      className={`form-control${hasFieldError ? ' is-invalid' : ''}`}
+                                      style={{ marginTop: 8 }}
+                                      placeholder={`Please specify ${fld.label || 'details'}`}
+                                      value={otherValues[fld.name] || ''}
+                                      onChange={(e) => handleOtherTextChange(fld, e.target.value)}
+                                      onBlur={() => handleOtherTextBlur(fld)}
+                                    />
+                                  )}
+                                </>
                               ) : (
                                 <label className="checkbox-item" style={{ paddingTop: 6 }}>
                                   <input
                                     id={`fld_${fld.name}`}
                                     type="checkbox"
                                     checked={Boolean(val)}
+                                    disabled={Boolean(fld.readOnly)}
                                     onChange={(e) => handleFieldChange(fld, e.target.checked)}
                                   />
                                   <span>{fld.placeholder || fld.label}</span>
@@ -635,11 +831,16 @@ export default function ApplicationForm({ slug, initialCard, onBack }) {
                                 <input
                                   id={`fld_${fld.name}`}
                                   type="file"
-                                  className="form-control"
-                                  accept={fld.accept || '.pdf,.doc,.docx'}
+                                  className={`form-control${hasFieldError ? ' is-invalid' : ''}${fld.readOnly ? ' is-frozen' : ''}`}
+                                  accept=".pdf,application/pdf"
                                   disabled={Boolean(uploadingFiles[fld.name])}
-                                  onChange={(e) => handleFileChange(fld, e.target.files?.[0])}
+                                  onChange={(e) => handleFileChange(fld, e.target.files?.[0], e.target)}
                                 />
+                                {!displayField.helpText && (
+                                  <p className="text-small" style={{ color: '#64748b' }}>
+                                    Allowed format: PDF only · Max size: 200 KB
+                                  </p>
+                                )}
                                 {uploadingFiles[fld.name] && (
                                   <p className="text-small">Uploading file...</p>
                                 )}
@@ -663,16 +864,20 @@ export default function ApplicationForm({ slug, initialCard, onBack }) {
                                 type={
                                   semanticKind === 'phone'
                                     ? 'tel'
-                                    : ['email', 'number', 'date', 'url'].includes(fld.type)
-                                      ? fld.type
-                                      : 'text'
+                                    : semanticKind === 'experience'
+                                      ? 'text'
+                                      : ['email', 'number', 'date', 'url'].includes(fld.type)
+                                        ? fld.type
+                                        : 'text'
                                 }
                                 inputMode={
                                   semanticKind === 'phone'
                                     ? 'tel'
                                     : semanticKind === 'pincode' || semanticKind === 'year'
                                       ? 'numeric'
-                                      : semanticKind === 'number' || semanticKind === 'cgpa'
+                                      : semanticKind === 'number' ||
+                                        semanticKind === 'cgpa' ||
+                                        semanticKind === 'experience'
                                         ? 'decimal'
                                         : semanticKind === 'email'
                                           ? 'email'
@@ -683,21 +888,35 @@ export default function ApplicationForm({ slug, initialCard, onBack }) {
                                     ? 10
                                     : semanticKind === 'pincode'
                                       ? 6
-                                      : semanticKind === 'year'
+                                      : semanticKind === 'experience'
                                         ? 4
-                                        : fld.maxLength || undefined
+                                        : semanticKind === 'year'
+                                          ? 4
+                                          : fld.maxLength || undefined
                                 }
-                                className={`form-control${hasFieldError ? ' is-invalid' : ''}`}
+                                className={`form-control${hasFieldError ? ' is-invalid' : ''}${fld.readOnly || isSinglePositionText || (fld.name === 'age' && allFieldNames.has('dob')) ? ' is-frozen' : ''}`}
                                 placeholder={fld.placeholder || fld.label}
                                 value={val}
                                 min={
-                                  fld.type === 'number'
-                                    ? (fld.min !== undefined && fld.min !== '' ? fld.min : 0)
-                                    : undefined
+                                  semanticKind === 'dob'
+                                    ? dobBounds.min
+                                    : fld.type === 'number'
+                                      ? (fld.min !== undefined && fld.min !== '' ? fld.min : 0)
+                                      : undefined
                                 }
-                                max={fld.type === 'number' ? fld.max : undefined}
+                                max={
+                                  semanticKind === 'dob'
+                                    ? dobBounds.max
+                                    : fld.type === 'number'
+                                      ? fld.max
+                                      : undefined
+                                }
                                 step={fld.type === 'number' ? 'any' : undefined}
-                                readOnly={Boolean(fld.readOnly)}
+                                readOnly={Boolean(
+                                  fld.readOnly ||
+                                  isSinglePositionText ||
+                                  (fld.name === 'age' && allFieldNames.has('dob'))
+                                )}
                                 onKeyDown={(e) => {
                                   if (fld.type === 'number' && ['e', 'E', '+'].includes(e.key)) {
                                     e.preventDefault();
@@ -715,6 +934,37 @@ export default function ApplicationForm({ slug, initialCard, onBack }) {
                 );
               })}
 
+              {/* Google reCAPTCHA Verification */}
+              <div
+                ref={captchaSectionRef}
+                className={`recaptcha-section${captchaError ? ' is-invalid' : ''}`}
+              >
+                <GoogleRecaptcha
+                  ref={captchaRef}
+                  sitekey={RECAPTCHA_SITE_KEY}
+                  onChange={(token) => {
+                    setCaptchaToken(token);
+                    if (token) setCaptchaError('');
+                  }}
+                  onExpired={() => {
+                    setCaptchaToken(null);
+                    setCaptchaError('reCAPTCHA expired. Please verify again.');
+                  }}
+                />
+                <button
+                  type="button"
+                  className="recaptcha-reset-btn"
+                  onClick={() => {
+                    captchaRef.current?.reset();
+                    setCaptchaToken(null);
+                    setCaptchaError('');
+                  }}
+                >
+                  Reset Captcha
+                </button>
+                {captchaError && <p className="field-error">{captchaError}</p>}
+              </div>
+
               <div className="form-actions">
                 <button type="button" className="btn-secondary" onClick={onBack}>
                   <ArrowLeftIcon size={15} /> Back to Openings
@@ -723,6 +973,7 @@ export default function ApplicationForm({ slug, initialCard, onBack }) {
                   type="submit"
                   className="apply_btn"
                   disabled={submitting || Object.values(uploadingFiles).some(Boolean)}
+                  title={!captchaToken ? 'Complete Google reCAPTCHA before submitting' : undefined}
                 >
                   {submitting ? 'Submitting...' : 'Submit Application'}
                 </button>

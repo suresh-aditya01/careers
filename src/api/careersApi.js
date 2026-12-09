@@ -215,14 +215,15 @@ export async function uploadCareerFile(file) {
   return parseJsonResponse(res);
 }
 
-export async function submitPublicCardApplication(slug, submittedData) {
+export async function submitPublicCardApplication(slug, submittedData, captchaToken = '') {
   const res = await fetch(buildApiUrl(`/api/public/careers/cards/${encodeURIComponent(slug)}/apply`), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       submittedData,
+      captchaToken: captchaToken || undefined,
       source: 'careers.adityauniversity.in',
     }),
   });
   return parseJsonResponse(res);
-}
+} 

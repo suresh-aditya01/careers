@@ -1,4 +1,4 @@
-/**
+ /**
  * Form field validators, live input guards, and printable summary helpers.
  */
 
@@ -130,6 +130,13 @@ export function detectSemanticKind(field) {
   if (type === 'date' || key === 'dob') {
     return key === 'dob' || /date\s*of\s*birth|\bdob\b/i.test(label) ? 'dob' : 'date';
   }
+  if (
+    (type === 'number' || type === 'text') &&
+    (/(^|_)exp$|experience/i.test(key) || /\bexperience\b/i.test(label)) &&
+    !/expected|salary|ctc|pay|stipend|package|mnc|detail|certificate/i.test(`${key} ${label}`)
+  ) {
+    return 'experience';
+  }
   if (type === 'number') {
     return 'number';
   }
@@ -162,6 +169,16 @@ export function sanitizeFieldInput(field, rawValue) {
   if (typeof rawValue !== 'string') return rawValue;
   const kind = detectSemanticKind(field);
 
+  if (kind === 'experience') {
+    const cleaned = rawValue.replace(/[^0-9.]/g, '');
+    const dotIdx = cleaned.indexOf('.');
+    if (dotIdx !== -1) {
+      const intPart = cleaned.slice(0, dotIdx).slice(0, 2);
+      const decPart = cleaned.slice(dotIdx + 1).replace(/\./g, '').slice(0, 1);
+      return `${intPart}.${decPart}`;
+    }
+    return cleaned.slice(0, 2);
+  }
   if (kind === 'phone') {
     return rawValue.replace(/\D/g, '').slice(0, 10);
   }
@@ -295,6 +312,17 @@ export function validateSingleField(field, rawVal) {
         return 'Please enter a valid date of birth.';
       }
     }
+  } else if (kind === 'experience') {
+    if (!/^\d{1,2}(\.\d)?$/.test(strVal)) {
+      return `${label} must be up to 2 digits and 1 decimal place (e.g., 2 or 2.5).`;
+    }
+    const num = Number(strVal);
+    if (num > 60) {
+      return 'Experience cannot exceed 60 years.';
+    }
+    if (field.max !== undefined && field.max !== null && field.max !== '' && num > Number(field.max)) {
+      return `${label} cannot be greater than ${field.max}.`;
+    }
   } else if (kind === 'number') {
     const num = Number(strVal);
     if (Number.isNaN(num) || !Number.isFinite(num)) {
@@ -307,13 +335,6 @@ export function validateSingleField(field, rawVal) {
     }
     if (field.max !== undefined && field.max !== null && field.max !== '' && num > Number(field.max)) {
       return `${label} cannot be greater than ${field.max}.`;
-    }
-    if (
-      (/(^|_)exp$|experience/i.test(String(field?.name || '')) || /\bexperience\b/i.test(label)) &&
-      !/expected|salary|ctc|pay|stipend|package/i.test(`${field?.name || ''} ${label}`) &&
-      num > 60
-    ) {
-      return 'Experience cannot exceed 60 years.';
     }
   }
 
@@ -340,19 +361,97 @@ export function validateSingleField(field, rawVal) {
   return '';
 }
 
-export function validateDynamicFormValues(sections, values) {
+export function isOtherOptionValue(val) {
+  return /^(other|others)(\s*\(.*\))?$/i.test(String(val ?? '').trim());
+}
+
+export function isOtherOptionSelected(field, val) {
+  const fieldName = String(field?.name || '').trim().toLowerCase();
+  const fieldLabel = String(field?.label || '').trim().toLowerCase();
+  if (fieldName === 'gender' || /\bgender\b/i.test(fieldLabel)) return false;
+
+  const type = String(field?.type || '').toLowerCase();
+  const isChoiceField =
+    type === 'select' ||
+    type === 'radio' ||
+    type.startsWith('dynamic_') ||
+    (type === 'checkbox' && Array.isArray(field?.options) && field.options.length > 0);
+  if (!isChoiceField) return false;
+  if (Array.isArray(val)) return val.some(isOtherOptionValue);
+  return isOtherOptionValue(val);
+}
+
+export function isConditionalRuleMatched(rule, values) {
+  if (!rule || !rule.enabled || !rule.dependsOn || !Array.isArray(rule.values) || rule.values.length === 0) {
+    return true;
+  }
+  const actual = values ? values[rule.dependsOn] : undefined;
+  if (actual === undefined || actual === null || actual === '') {
+    return false;
+  }
+  const expectedSet = new Set(
+    rule.values.map((v) => String(v ?? '').trim().toLowerCase()).filter(Boolean)
+  );
+  if (expectedSet.size === 0) return true;
+  if (Array.isArray(actual)) {
+    return actual.some((v) => expectedSet.has(String(v ?? '').trim().toLowerCase()));
+  }
+  return expectedSet.has(String(actual).trim().toLowerCase());
+}
+
+export function isSectionVisible(section, values) {
+  return section?.isActive !== false && isConditionalRuleMatched(section?.conditionalDisplay, values);
+}
+
+export function isFieldVisible(field, values) {
+  return !field?.hidden && field?.isActive !== false && isConditionalRuleMatched(field?.conditionalDisplay, values);
+}
+
+export function resolveFormValuesWithOther(sections, values, otherValues = {}) {
+  const resolved = { ...(values || {}) };
+  for (const sec of sections || []) {
+    const secVisible = isSectionVisible(sec, values);
+    for (const fld of sec.fields || []) {
+      if (NON_INPUT_TYPES.has(fld.type) || fld.hidden || fld.isActive === false) continue;
+      if (!secVisible || !isConditionalRuleMatched(fld.conditionalDisplay, values)) {
+        if (fld.name) delete resolved[fld.name];
+        continue;
+      }
+      if (fld.readOnly) continue;
+      const curVal = resolved[fld.name];
+      if (!isOtherOptionSelected(fld, curVal)) continue;
+      const customText = String(otherValues?.[fld.name] || '').trim();
+      if (!customText) continue;
+      if (Array.isArray(curVal)) {
+        const mapped = curVal.map((item) => (isOtherOptionValue(item) ? customText : item));
+        resolved[fld.name] = [...new Set(mapped)];
+      } else {
+        resolved[fld.name] = customText;
+      }
+    }
+  }
+  return resolved;
+}
+
+export function validateDynamicFormValues(sections, values, otherValues = {}) {
   const errors = {};
   const activeFieldNames = new Set();
 
   for (const sec of sections || []) {
-    if (sec.isActive === false) continue;
+    if (!isSectionVisible(sec, values)) continue;
     for (const fld of sec.fields || []) {
-      if (NON_INPUT_TYPES.has(fld.type) || fld.hidden || fld.isActive === false) continue;
+      if (NON_INPUT_TYPES.has(fld.type) || !isFieldVisible(fld, values)) continue;
       if (fld.name) activeFieldNames.add(fld.name);
 
       const err = validateSingleField(fld, values[fld.name]);
       if (err) {
         errors[fld.name] = err;
+      } else if (
+        !fld.readOnly &&
+        isOtherOptionSelected(fld, values[fld.name]) &&
+        !String(otherValues?.[fld.name] || '').trim()
+      ) {
+        errors[fld.name] = `Please specify ${fld.label || fld.name}.`;
       }
     }
   }
@@ -367,10 +466,10 @@ export function validateDynamicFormValues(sections, values) {
   const ugYear = Number(values?.ugpass || 0);
   const pgYear = Number(values?.pgpass || 0);
   const phdYear = Number(values?.phdpassyear || 0);
-  if (ugYear && pgYear && pgYear < ugYear) {
+  if (activeFieldNames.has('ugpass') && activeFieldNames.has('pgpass') && ugYear && pgYear && pgYear < ugYear) {
     errors.pgpass = 'PG passing year cannot be earlier than UG passing year.';
   }
-  if (pgYear && phdYear && phdYear < pgYear) {
+  if (activeFieldNames.has('pgpass') && activeFieldNames.has('phdpassyear') && pgYear && phdYear && phdYear < pgYear) {
     errors.phdpassyear = 'Ph.D. passing year cannot be earlier than PG passing year.';
   }
 
@@ -395,7 +494,14 @@ function escapeHtml(str) {
 export function downloadApplicationReport(formData, roleTitle) {
   const rows = Object.entries(formData)
     .filter(([key, val]) => {
-      if (key === 'attachment') return false;
+      if (
+        /^(attachment|resume|resumeurl|resume_url|cv|cv_url|nis_attachment|exp_attachment)$/i.test(
+          key
+        )
+      ) {
+        return false;
+      }
+      if (typeof val === 'string' && val.startsWith('/uploads/careers/')) return false;
       if (Array.isArray(val)) return val.length > 0;
       return !isEmpty(val);
     })
@@ -404,10 +510,6 @@ export function downloadApplicationReport(formData, roleTitle) {
       return `<tr><th>${escapeHtml(key)}</th><td>${escapeHtml(displayVal)}</td></tr>`;
     })
     .join('');
-
-  const attachmentRow = formData.attachment?.name
-    ? `<tr><th>Resume File</th><td>${escapeHtml(formData.attachment.name)}</td></tr>`
-    : '';
 
   const html = `<!doctype html>
 <html lang="en">
@@ -422,7 +524,6 @@ export function downloadApplicationReport(formData, roleTitle) {
     table { width: 100%; border-collapse: collapse; margin-top: 12px; }
     th, td { border: 1px solid #d1d5db; padding: 8px 12px; text-align: left; font-size: 13px; }
     th { background: #f4f6f9; width: 32%; color: rgb(11, 35, 59); text-transform: capitalize; }
-    .footer { margin-top: 24px; font-size: 12px; color: #6b7280; text-align: center; }
   </style>
 </head>
 <body>
@@ -432,9 +533,7 @@ export function downloadApplicationReport(formData, roleTitle) {
   </div>
   <table>
     ${rows}
-    ${attachmentRow}
   </table>
-  <p class="footer">Aditya University Careers Portal — Generated on ${escapeHtml(new Date().toLocaleString())}</p>
 </body>
 </html>`;
 
