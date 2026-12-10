@@ -3,21 +3,31 @@ import react from '@vitejs/plugin-react';
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, '.', '');
-  const proxyTarget = env.VITE_PROXY_TARGET || 'http://localhost:9022';
+  const backendUrl = String(env.BACKEND_URL || '').trim().replace(/\/+$/, '');
+  const recaptchaSiteKey = String(env.RECAPTCHA_SITE_KEY || '').trim();
 
   return {
-    plugins: [react()],
-    server: {
-      proxy: {
-        '/api': {
-          target: proxyTarget,
-          changeOrigin: true,
-        },
-        '/uploads': {
-          target: proxyTarget,
-          changeOrigin: true,
-        },
-      },
+    envPrefix: ['BACKEND_', 'RECAPTCHA_'],
+    define: {
+      'import.meta.env.BACKEND_URL': JSON.stringify(backendUrl),
+      'import.meta.env.RECAPTCHA_SITE_KEY': JSON.stringify(recaptchaSiteKey),
     },
+    plugins: [react()],
+    ...(backendUrl
+      ? {
+          server: {
+            proxy: {
+              '/api': {
+                target: backendUrl,
+                changeOrigin: true,
+              },
+              '/uploads': {
+                target: backendUrl,
+                changeOrigin: true,
+              },
+            },
+          },
+        }
+      : {}),
   };
 });

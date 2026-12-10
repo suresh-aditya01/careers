@@ -1,5 +1,5 @@
 
-const RAW_BASE = (import.meta.env.VITE_BACKEND_URL || '').trim().replace(/\/+$/, '');
+const RAW_BASE = (import.meta.env.BACKEND_URL || '').trim().replace(/\/+$/, '');
 
 export function getApiBaseUrl() {
   return RAW_BASE;

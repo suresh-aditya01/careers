@@ -11,31 +11,41 @@ import CareerDetail from './components/CareerDetail';
 import SiteFooter from './components/SiteFooter';
 import SiteHeader from './components/SiteHeader';
 
-function parseRouteFromHash() {
-  const raw = decodeURIComponent(window.location.hash.replace(/^#/, '').trim());
-  if (!raw) return { mode: 'list', target: '' };
-
-  if (raw.startsWith('detail/')) {
-    return { mode: 'detail', target: raw.slice('detail/'.length).trim() };
+function parseRouteFromLocation() {
+  const cleanPath = decodeURIComponent(window.location.pathname || '').replace(/^\/+|\/+$/g, '');
+  if (cleanPath.startsWith('detail/')) {
+    const target = cleanPath.slice('detail/'.length).trim();
+    if (target) return { mode: 'detail', target };
+  }
+  if (cleanPath.startsWith('apply/')) {
+    const target = cleanPath.slice('apply/'.length).trim();
+    if (target) return { mode: 'apply', target };
   }
 
-  if (raw.startsWith('apply/')) {
-    return { mode: 'apply', target: raw.slice('apply/'.length).trim() };
+  // Backward compatibility if an old #detail/... or #apply/... link is opened
+  const rawHash = decodeURIComponent(window.location.hash.replace(/^#/, '').trim());
+  if (rawHash.startsWith('detail/')) {
+    const target = rawHash.slice('detail/'.length).trim();
+    if (target) return { mode: 'detail', target };
+  }
+  if (rawHash.startsWith('apply/')) {
+    const target = rawHash.slice('apply/'.length).trim();
+    if (target) return { mode: 'apply', target };
   }
 
   return { mode: 'list', target: '' };
 }
 
-function updateBrowserHash(nextHash) {
-  if (nextHash) {
-    window.history.pushState(null, '', nextHash);
-  } else if (window.location.hash) {
-    window.history.pushState(null, '', window.location.pathname + window.location.search);
+function updateBrowserPath(nextPath) {
+  const targetUrl = `${nextPath || '/'}${window.location.search || ''}`;
+  const currentUrl = `${window.location.pathname}${window.location.search || ''}${window.location.hash || ''}`;
+  if (currentUrl !== targetUrl) {
+    window.history.pushState(null, '', targetUrl);
   }
 }
 
 export default function App() {
-  const [route, setRoute] = useState(parseRouteFromHash);
+  const [route, setRoute] = useState(parseRouteFromLocation);
   const [cards, setCards] = useState(() => getCachedPublicCards() || []);
   const [loadingCards, setLoadingCards] = useState(() => !getCachedPublicCards());
   const [cardsError, setCardsError] = useState('');
@@ -67,15 +77,15 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const onHashChange = () => {
-      setRoute(parseRouteFromHash());
+    const onRouteChange = () => {
+      setRoute(parseRouteFromLocation());
       window.scrollTo({ top: 0, behavior: 'smooth' });
     };
-    window.addEventListener('hashchange', onHashChange);
-    window.addEventListener('popstate', onHashChange);
+    window.addEventListener('hashchange', onRouteChange);
+    window.addEventListener('popstate', onRouteChange);
     return () => {
-      window.removeEventListener('hashchange', onHashChange);
-      window.removeEventListener('popstate', onHashChange);
+      window.removeEventListener('hashchange', onRouteChange);
+      window.removeEventListener('popstate', onRouteChange);
     };
   }, []);
 
@@ -108,25 +118,23 @@ export default function App() {
     );
   };
 
-  const navigate = (hash) => {
-    updateBrowserHash(hash);
-    setRoute(parseRouteFromHash());
+  const navigate = (nextPath) => {
+    updateBrowserPath(nextPath);
+    setRoute(parseRouteFromLocation());
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleGoList = () => {
-    updateBrowserHash('');
-    setRoute({ mode: 'list', target: '' });
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    navigate('/');
   };
 
   const handleOpenDetail = (card) => {
-    navigate(`#detail/${encodeURIComponent(card.slug)}`);
+    navigate(`/detail/${encodeURIComponent(card.slug)}`);
   };
 
   const handleOpenApply = (card) => {
     if (card?.isExpired || card?.isApplicationClosed) return;
-    navigate(`#apply/${encodeURIComponent(card.slug)}`);
+    navigate(`/apply/${encodeURIComponent(card.slug)}`);
   };
 
   const activeCard = route.target ? findCardByTarget(route.target) : null;

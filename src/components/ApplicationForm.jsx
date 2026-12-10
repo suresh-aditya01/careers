@@ -22,8 +22,7 @@ import GoogleRecaptcha from './GoogleRecaptcha';
 import { ArrowLeftIcon } from './Icons';
 import SuccessScreen from './SuccessScreen';
 
-const RECAPTCHA_SITE_KEY =
-  import.meta.env.VITE_RECAPTCHA_SITE_KEY || '6LcwN0MuAAAAAAxEX1v5Kkg2iLovnRcMwGNRzloO';
+const RECAPTCHA_SITE_KEY = (import.meta.env.RECAPTCHA_SITE_KEY || '').trim();
 const MAX_RESUME_SIZE_KB = 200;
 const ALLOWED_RESUME_EXTENSIONS = new Set(['.pdf']);
 
