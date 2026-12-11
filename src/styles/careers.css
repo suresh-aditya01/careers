@@ -60,6 +60,12 @@
     min-height: 78px;
     padding-block: 10px;
     border-bottom: 0;
+    justify-content: center;
+  }
+
+  .brand-group {
+    justify-content: center;
+    margin-inline: auto;
   }
 
   .site_brand {
@@ -1081,6 +1087,37 @@ textarea.form-control {
   align-items: flex-start;
   gap: 8px;
   max-width: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.recaptcha-widget-container {
+  max-width: 100%;
+  transform-origin: left top;
+}
+
+@media (max-width: 575.98px) {
+  .recaptcha-section {
+    display: flex;
+    width: 100%;
+    padding: 12px;
+    align-items: center;
+    text-align: center;
+  }
+
+  .recaptcha-widget-container {
+    transform: scale(0.84);
+    transform-origin: center top;
+    margin-bottom: -12px;
+  }
+}
+
+@media (max-width: 399.98px) {
+  .recaptcha-widget-container {
+    transform: scale(0.76);
+    transform-origin: center top;
+    margin-bottom: -18px;
+  }
 }
 
 .recaptcha-section.is-invalid {
