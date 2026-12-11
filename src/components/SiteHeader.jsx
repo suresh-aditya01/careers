@@ -7,7 +7,7 @@ export default function SiteHeader() {
       <div className="au-container-fluid main_header-inner">
         <div className="brand-group">
           <div className="site_brand">
-            <img src={siteLogo} alt="Aditya University" />
+            <a href="https://www.adityauniversity.in/"><img src={siteLogo} alt="Aditya University" /></a>
           </div>
           <div className="naac_logo">
             <img src={naacLogo} alt="NAAC A++ Accredited" />
